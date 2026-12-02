@@ -136,3 +136,22 @@ button:focus-visible { outline: 3px solid var(--slate); outline-offset: 3px; }
   background: var(--ink); color: #fff; padding: 8px 16px; border-radius: 4px; font-size: 14px;
   opacity: 0; pointer-events: none; transition: opacity .3s, transform .3s; }
 #cross-bar.show { opacity: .94; transform: translate(-50%, 0); }
+
+/* ============================================================
+ * 手機版（app.js 偵測到窄螢幕時，body 會加上 .mobile）
+ * 元件改成由上往下排，可以滑動
+ * ============================================================ */
+body.mobile { overflow: auto; height: auto; }
+body.mobile #stage { height: auto; display: block; }
+body.mobile #canvas { display: flex; flex-wrap: wrap; align-content: flex-start; gap: 10px;
+  padding: 14px 12px 70px; box-shadow: none; min-height: calc(100vh - 44px); }
+body.mobile .visual { position: relative; flex: 1 1 100%; width: auto; margin: 0; }
+body.mobile .v-card, body.mobile .v-button { flex-basis: calc(50% - 5px); }
+body.mobile .v-card { min-width: 0; }
+body.mobile .card-label { white-space: normal; line-height: 1.3; }
+body.mobile .heading-inner { white-space: normal; line-height: 1.2; padding: 4px 0; }
+body.mobile .text-inner { white-space: normal; line-height: 1.6; }
+body.mobile .slicer-list { flex-direction: row; flex-wrap: wrap; gap: 8px 16px; height: auto; }
+body.mobile .ecg-svg { height: auto; }
+body.mobile .v-chapter { min-height: 130px; }
+body.mobile #tabs { position: fixed; left: 0; right: 0; bottom: 0; z-index: 5; }

@@ -133,7 +133,31 @@
   let currentPage = null;
 
   // 依視窗大小等比例縮放 1920x1080 畫布
+  /* ---------- 手機版 ----------
+   * 螢幕窄（直式手機）時，不再把 1920x1080 整張縮小，
+   * 改成所有元件由上往下排成一欄，可以往下滑。 */
+  const isMobile = () => window.innerWidth < 820 || (window.innerWidth < window.innerHeight && window.innerWidth < 1000);
+  // 手機版每種元件的高度（px）；null = 依內容自動
+  const MOBILE_H = { combo: 380, line: 360, bar: 300, scatter: 480, table: 230, card: 90, slicerRange: 96,
+                     slicerList: null, button: 50, heading: null, text: null, chapter: null, ecg: null };
+  // 手機版排列順序：標題 → 按鈕 → 篩選器 → 數字卡片 → 圖表（同一組再依原本位置由上而下、由左而右）
+  const MOBILE_ORDER = { heading: 0, button: 1, slicerList: 2, slicerRange: 2, card: 3 };
+  function mobileSorted(visuals) {
+    return visuals.slice().sort((a, b) =>
+      ((MOBILE_ORDER[a.type] ?? 4) - (MOBILE_ORDER[b.type] ?? 4)) || (a.y - b.y) || (a.x - b.x));
+  }
+
   function fitCanvas() {
+    if (isMobile()) {
+      document.body.classList.add('mobile');
+      canvas.style.width = '100%';
+      canvas.style.height = 'auto';
+      // 字體縮放比例：390px 寬的手機約 0.7
+      canvas.style.setProperty('--s', Math.min(0.9, Math.max(0.6, window.innerWidth / 560)));
+      charts.forEach((c) => c.chart.resize());
+      return;
+    }
+    document.body.classList.remove('mobile');
     const availW = window.innerWidth;
     const availH = window.innerHeight - tabs.offsetHeight;
     const scale = Math.min(availW / CANVAS_W, availH / CANVAS_H);
@@ -146,6 +170,11 @@
   // 有白色外框的元件（圖表、卡片、篩選器）四周留 4px 縫，寬高要扣掉
   const PANEL_TYPES = new Set(['combo', 'line', 'bar', 'scatter', 'table', 'slicerList', 'slicerRange', 'card']);
   function place(el, v) {
+    if (isMobile()) {
+      const h = MOBILE_H[v.type];
+      if (h) el.style.height = h + 'px';
+      return;
+    }
     el.style.left = (v.x / CANVAS_W * 100) + '%';
     el.style.top = (v.y / CANVAS_H * 100) + '%';
     el.style.setProperty('--w', (v.w / CANVAS_W * 100) + '%');
@@ -179,8 +208,8 @@
     renderTabs();
     fitCanvas();
 
-    const st = getState(page);
-    page.visuals.forEach((v) => {
+    const list = isMobile() ? mobileSorted(page.visuals) : page.visuals;
+    list.forEach((v) => {
       const el = document.createElement('div');
       el.className = 'visual v-' + v.type;
       place(el, v);
@@ -265,13 +294,18 @@
   // 共用的 ECharts 基本設定
   function baseOption(v) {
     const s = scaleNow();
+    // 標題在窄的圖上可能放不下一行：估算會換成幾行，圖例和圖表區就往下挪
+    const titleFs = 16 * s * 1.4;
+    const boxW = (v._el && v._el.clientWidth ? v._el.clientWidth : 600) - 24;
+    const titleLines = v.title ? Math.max(1, Math.ceil(v.title.length * titleFs / boxW)) : 0;
+    const extra = Math.max(0, titleLines - 1) * titleFs * 1.3;
     return {
       color: THEME.dataColors,
       textStyle: { fontFamily: THEME.font, fontSize: 12 * s * 1.4 },
-      title: v.title ? { text: v.title, left: 10 * s, top: 8 * s, textStyle: { fontFamily: THEME.serif, fontSize: 16 * s * 1.4, fontWeight: 700, color: THEME.text } } : undefined,
+      title: v.title ? { text: v.title, left: 10 * s, top: 8 * s, textStyle: { fontFamily: THEME.serif, fontSize: titleFs, fontWeight: 700, color: THEME.text, width: boxW, overflow: 'break', lineHeight: titleFs * 1.3 } } : undefined,
       tooltip: { trigger: 'axis', confine: true },
-      legend: { type: 'scroll', top: (v.title ? 34 : 8) * s * 1.4, left: 8 * s, right: 8 * s, itemWidth: 14 * s * 1.4, itemHeight: 9 * s * 1.4, textStyle: { fontSize: 12 * s * 1.4 } },
-      grid: { left: 12 * s, right: 18 * s, bottom: 10 * s, top: (v.title ? 72 : 44) * s * 1.4, containLabel: true },
+      legend: { type: 'scroll', top: (v.title ? 34 : 8) * s * 1.4 + extra, left: 8 * s, right: 8 * s, itemWidth: 14 * s * 1.4, itemHeight: 9 * s * 1.4, textStyle: { fontSize: 12 * s * 1.4 } },
+      grid: { left: 12 * s, right: 18 * s, bottom: 10 * s, top: (v.title ? 72 : 44) * s * 1.4 + extra, containLabel: true },
       animationDuration: 400,
     };
   }
@@ -300,7 +334,7 @@
       if (el.firstChild) return;
       const h = document.createElement('h1');
       h.className = 'heading-inner';
-      h.style.fontSize = px(v.fontSize || 48);
+      h.style.fontSize = isMobile() ? `min(${px(v.fontSize || 48)}, 12vw)` : px(v.fontSize || 48);
       if (v.weight) h.style.fontWeight = v.weight;
       if (v.color) h.style.color = v.color;
       if (v.number) {
@@ -331,7 +365,8 @@
       const r = seriesByCategory(v.category, [v.measure], st, v);
       const pts = r.cats.map((c, i) => [c, r.values[0][i]]).filter((d) => d[1] != null);
       if (pts.length < 2) return;
-      const W = v.w, H = v.h, padT = 50, padB = 70, padL = 0, padR = 150;
+      const mob = isMobile();
+      const W = mob ? 600 : v.w, H = mob ? 330 : v.h, padT = 50, padB = 70, padL = 0, padR = mob ? 20 : 150;
       const vals = pts.map((d) => d[1]);
       const lo = Math.min(...vals), hi = Math.max(...vals);
       const X = (i) => padL + i / (pts.length - 1) * (W - padL - padR);
@@ -350,8 +385,11 @@
         <circle cx="${X(0)}" cy="${Y(first[1])}" r="6" class="ecg-dot-start"/>
         <circle cx="${X(pts.length - 1)}" cy="${Y(last[1])}" r="9" class="ecg-dot-end"/>
         <text x="${X(0)}" y="${Y(first[1]) - 58}" class="ecg-val">${first[0]}　${f(first[1])} ${v.unit || ''}</text>
-        <text x="${X(pts.length - 1) + 22}" y="${Y(last[1]) - 4}" class="ecg-val-big">${f(last[1])}</text>
-        <text x="${X(pts.length - 1) + 22}" y="${Y(last[1]) + 28}" class="ecg-val">${v.unit || ''}，${last[0]}</text>
+        ${mob
+          ? `<text x="${W}" y="${H - padB - 30}" text-anchor="end" class="ecg-val-big">${f(last[1])}</text>
+             <text x="${W}" y="${H - padB - 4}" text-anchor="end" class="ecg-val">${v.unit || ''}，${last[0]}</text>`
+          : `<text x="${X(pts.length - 1) + 22}" y="${Y(last[1]) - 4}" class="ecg-val-big">${f(last[1])}</text>
+             <text x="${X(pts.length - 1) + 22}" y="${Y(last[1]) + 28}" class="ecg-val">${v.unit || ''}，${last[0]}</text>`}
         <text x="0" y="${H - 2}" class="ecg-caption">${v.caption || ''}</text>
       </svg>`;
     },
@@ -520,7 +558,7 @@
       if (v.sort) pairs.sort((a, b) => (v.sort === 'desc' ? 1 : -1) * ((b[1] ?? -Infinity) - (a[1] ?? -Infinity)));
       const opt = baseOption(v);
       opt.legend = undefined;
-      opt.grid.top = (v.title ? 44 : 10) * scaleNow() * 1.4;
+      opt.grid.top -= 28 * scaleNow() * 1.4; // 橫條圖沒有圖例，圖表區往上移（保留標題換行的空間）
       opt.tooltip = { trigger: 'axis', axisPointer: { type: 'shadow' }, confine: true,
         formatter: (ps) => `${ps[0].name}<br>${labelOf(v.measure)}：<b>${fmt(ps[0].value, fmtOf(v.measure))}</b>` };
       opt.yAxis = { type: 'category', data: pairs.map((p) => p[0]), inverse: true };
@@ -656,7 +694,8 @@
   window.addEventListener('resize', () => {
     clearTimeout(resizeTimer);
     // 視窗大小改變時重畫，讓字體跟著縮放
-    resizeTimer = setTimeout(() => { fitCanvas(); if (currentPage) { charts.forEach((c) => c.chart.dispose()); charts = []; currentPage.visuals.forEach((v) => { v._el.innerHTML = ''; }); refresh(); } }, 150);
+    // 視窗大小改變（或手機轉向）時整頁重建，篩選狀態會保留
+    resizeTimer = setTimeout(() => { if (currentPage) showPage(currentPage.id); }, 150);
   });
   showPage(location.hash.slice(1));
 })();
