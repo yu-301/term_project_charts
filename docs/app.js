@@ -143,11 +143,16 @@
     charts.forEach((c) => c.chart.resize());
   }
 
+  // 有白色外框的元件（圖表、卡片、篩選器）四周留 4px 縫，寬高要扣掉
+  const PANEL_TYPES = new Set(['combo', 'line', 'bar', 'scatter', 'table', 'slicerList', 'slicerRange', 'card']);
   function place(el, v) {
     el.style.left = (v.x / CANVAS_W * 100) + '%';
     el.style.top = (v.y / CANVAS_H * 100) + '%';
-    el.style.width = (v.w / CANVAS_W * 100) + '%';
-    el.style.height = (v.h / CANVAS_H * 100) + '%';
+    el.style.setProperty('--w', (v.w / CANVAS_W * 100) + '%');
+    el.style.setProperty('--h', (v.h / CANVAS_H * 100) + '%');
+    const gap = PANEL_TYPES.has(v.type) ? ' - var(--s) * 8px' : '';
+    el.style.width = `calc(var(--w)${gap})`;
+    el.style.height = `calc(var(--h)${gap})`;
   }
 
   function px(n) { return `calc(var(--s) * ${n}px)`; }
@@ -212,7 +217,7 @@
       const box = document.createElement('div');
       box.className = 'chart-box';
       el.appendChild(box);
-      const chart = echarts.init(box, null, { renderer: 'canvas' });
+      const chart = echarts.init(box, 'ecg', { renderer: 'canvas' });
       rec = { v, chart };
       charts.push(rec);
       // 點空白處 → 取消交叉篩選（泡泡圖的軌跡也一起清掉）
@@ -240,15 +245,32 @@
     refresh();
   }
 
+  // ECharts 主題：座標軸、格線用暖灰色，跟心電圖紙的底色搭配
+  const axisStyle = {
+    axisLine: { lineStyle: { color: '#CDB8B4' } },
+    axisTick: { lineStyle: { color: '#CDB8B4' } },
+    axisLabel: { color: THEME.subText },
+    splitLine: { lineStyle: { color: THEME.gridLine } },
+    nameTextStyle: { color: THEME.subText },
+  };
+  echarts.registerTheme('ecg', {
+    categoryAxis: axisStyle, valueAxis: axisStyle,
+    legend: { textStyle: { color: THEME.text } },
+    timeline: { lineStyle: { color: '#CDB8B4' }, itemStyle: { color: '#CDB8B4' },
+      checkpointStyle: { color: THEME.lineColor, borderColor: '#fff' },
+      controlStyle: { color: THEME.lineColor, borderColor: THEME.lineColor },
+      label: { color: THEME.subText }, progress: { lineStyle: { color: THEME.lineColor }, itemStyle: { color: THEME.lineColor } } },
+  });
+
   // 共用的 ECharts 基本設定
   function baseOption(v) {
     const s = scaleNow();
     return {
       color: THEME.dataColors,
       textStyle: { fontFamily: THEME.font, fontSize: 12 * s * 1.4 },
-      title: v.title ? { text: v.title, left: 8 * s, top: 6 * s, textStyle: { fontSize: 15 * s * 1.4, fontWeight: 600, color: THEME.text } } : undefined,
+      title: v.title ? { text: v.title, left: 10 * s, top: 8 * s, textStyle: { fontFamily: THEME.serif, fontSize: 16 * s * 1.4, fontWeight: 700, color: THEME.text } } : undefined,
       tooltip: { trigger: 'axis', confine: true },
-      legend: { top: (v.title ? 34 : 8) * s * 1.4, left: 8 * s, itemWidth: 14 * s * 1.4, itemHeight: 9 * s * 1.4, textStyle: { fontSize: 12 * s * 1.4 } },
+      legend: { type: 'scroll', top: (v.title ? 34 : 8) * s * 1.4, left: 8 * s, right: 8 * s, itemWidth: 14 * s * 1.4, itemHeight: 9 * s * 1.4, textStyle: { fontSize: 12 * s * 1.4 } },
       grid: { left: 12 * s, right: 18 * s, bottom: 10 * s, top: (v.title ? 72 : 44) * s * 1.4, containLabel: true },
       animationDuration: 400,
     };
@@ -266,17 +288,82 @@
       const d = document.createElement('div');
       d.className = 'text-inner';
       d.style.fontSize = px(v.fontSize || 24);
+      d.style.justifyContent = v.align === 'left' ? 'flex-start' : 'center';
+      if (v.weight) d.style.fontWeight = v.weight;
+      if (v.color) d.style.color = v.color;
       d.textContent = v.text;
       el.appendChild(d);
+    },
+
+    // ---- 大標題（宋體）----
+    heading(v, el) {
+      if (el.firstChild) return;
+      const h = document.createElement('h1');
+      h.className = 'heading-inner';
+      h.style.fontSize = px(v.fontSize || 48);
+      if (v.weight) h.style.fontWeight = v.weight;
+      if (v.color) h.style.color = v.color;
+      if (v.number) {
+        const n = document.createElement('span');
+        n.className = 'heading-num';
+        n.textContent = v.number;
+        h.appendChild(n);
+      }
+      h.appendChild(document.createTextNode(v.text));
+      el.appendChild(h);
+    },
+
+    // ---- 封面章節按鈕 ----
+    chapter(v, el) {
+      if (el.firstChild) return;
+      const b = document.createElement('button');
+      b.className = 'chapter-btn';
+      b.innerHTML = `<span class="chapter-num" style="font-size:${px(56)}">${v.number}</span>
+        <span class="chapter-title" style="font-size:${px(30)}">${v.text}</span>
+        <span class="chapter-desc" style="font-size:${px(18)}">${v.desc || ''}</span>`;
+      b.onclick = () => { location.hash = v.page; };
+      el.appendChild(b);
+    },
+
+    // ---- 封面心跳線：用真實資料畫成心電圖 ----
+    ecg(v, el, st) {
+      if (el.firstChild) return;
+      const r = seriesByCategory(v.category, [v.measure], st, v);
+      const pts = r.cats.map((c, i) => [c, r.values[0][i]]).filter((d) => d[1] != null);
+      if (pts.length < 2) return;
+      const W = v.w, H = v.h, padT = 50, padB = 70, padL = 0, padR = 150;
+      const vals = pts.map((d) => d[1]);
+      const lo = Math.min(...vals), hi = Math.max(...vals);
+      const X = (i) => padL + i / (pts.length - 1) * (W - padL - padR);
+      const Y = (val) => padT + (1 - (val - lo) / (hi - lo || 1)) * (H - padT - padB);
+      const path = pts.map((d, i) => `${i ? 'L' : 'M'}${X(i).toFixed(1)},${Y(d[1]).toFixed(1)}`).join(' ');
+      const first = pts[0], last = pts[pts.length - 1];
+      const f = (n) => Math.round(n).toLocaleString('zh-TW');
+      // X 軸年份刻度：每兩年一個
+      const ticks = pts.map((d, i) => [d[0], i]).filter(([c]) => c.endsWith('Q1') && (+c.slice(0, 4)) % 2 === 0)
+        .map(([c, i]) => `<text x="${X(i)}" y="${H - 30}" class="ecg-tick">${c.slice(0, 4)}</text>
+                          <line x1="${X(i)}" x2="${X(i)}" y1="${H - padB + 8}" y2="${H - padB + 18}" class="ecg-tickline"/>`).join('');
+      el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet" class="ecg-svg" role="img"
+          aria-label="${v.caption}：從 ${first[0]} 的 ${f(first[1])} 萬元，到 ${last[0]} 的 ${f(last[1])} 萬元">
+        ${ticks}
+        <path d="${path}" class="ecg-trace" pathLength="1"/>
+        <circle cx="${X(0)}" cy="${Y(first[1])}" r="6" class="ecg-dot-start"/>
+        <circle cx="${X(pts.length - 1)}" cy="${Y(last[1])}" r="9" class="ecg-dot-end"/>
+        <text x="${X(0)}" y="${Y(first[1]) - 58}" class="ecg-val">${first[0]}　${f(first[1])} ${v.unit || ''}</text>
+        <text x="${X(pts.length - 1) + 22}" y="${Y(last[1]) - 4}" class="ecg-val-big">${f(last[1])}</text>
+        <text x="${X(pts.length - 1) + 22}" y="${Y(last[1]) + 28}" class="ecg-val">${v.unit || ''}，${last[0]}</text>
+        <text x="0" y="${H - 2}" class="ecg-caption">${v.caption || ''}</text>
+      </svg>`;
     },
 
     // ---- 按鈕 ----
     button(v, el) {
       if (el.firstChild) return; // 按鈕不用每次重畫
       const b = document.createElement('button');
+      b.className = 'btn btn-' + (v.variant || 'solid');
       b.textContent = v.text;
       b.style.fontSize = px(v.fontSize || 20);
-      b.style.background = v.color || '#B3B3B3';
+      if (v.color) b.style.background = v.color;
       b.onclick = () => {
         if (v.action === 'goto') location.hash = v.page;
         if (v.action === 'clear') {
@@ -373,8 +460,11 @@
       ];
       opt.series = [
         { name: labelOf(v.bar), type: 'bar', data: values[0],
-          itemStyle: { color: (p) => (st.cross && st.cross.source === v && st.cross.value != p.name) ? '#BFDFFF' : THEME.dataColors[0] } },
-        { name: labelOf(v.line), type: 'line', yAxisIndex: 1, data: values[1], symbolSize: 5, connectNulls: true, color: THEME.dataColors[1] },
+          itemStyle: { color: THEME.barColor, opacity: 0.85 },
+          // 被交叉篩選選中的那一根以外，其他調淡
+          ...(st.cross && st.cross.source === v ? { data: values[0].map((val, i) => ({ value: val, itemStyle: { opacity: cats[i] == st.cross.value ? 0.9 : 0.25 } })) } : {}) },
+        { name: labelOf(v.line), type: 'line', yAxisIndex: 1, data: values[1], showSymbol: false, symbolSize: 7, connectNulls: true,
+          color: THEME.lineColor, lineStyle: { width: 3 } },
       ];
       chart.setOption(opt, true);
       chart.off('click');
@@ -391,7 +481,7 @@
         cats = categories(v.category, st);
         const groups = categories(v.series, st).filter((g) => !(st.cross && st.cross.source !== v && st.cross.field === v.series && st.cross.value !== g));
         series = groups.map((g) => ({
-          name: g, type: 'line', symbolSize: 4, connectNulls: true,
+          name: g, type: 'line', showSymbol: false, symbolSize: 6, lineStyle: { width: 2.5 }, connectNulls: true,
           data: cats.map((c) => measure(v.measure, buildFilters(st, v, [
             { field: v.category, type: 'eq', value: c }, { field: v.series, type: 'eq', value: g }]))),
         }));
@@ -405,7 +495,7 @@
         // 多個量值，第 2 條起用右側座標軸
         const r = seriesByCategory(v.category, v.lines, st, v);
         cats = r.cats;
-        series = v.lines.map((m, i) => ({ name: labelOf(m), type: 'line', symbolSize: 4, connectNulls: true, yAxisIndex: i === 0 ? 0 : 1, data: r.values[i] }));
+        series = v.lines.map((m, i) => ({ name: labelOf(m), type: 'line', showSymbol: false, symbolSize: 6, lineStyle: { width: 2.5 }, connectNulls: true, yAxisIndex: i === 0 ? 0 : 1, data: r.values[i] }));
         opt.yAxis = [
           { type: 'value', scale: true, axisLabel: { formatter: axisNum() } },
           { type: 'value', scale: true, axisLabel: { formatter: axisNum() }, splitLine: { show: false } },
@@ -436,8 +526,9 @@
       opt.yAxis = { type: 'category', data: pairs.map((p) => p[0]), inverse: true };
       opt.xAxis = { type: 'value', axisLabel: { formatter: axisNum() } };
       opt.series = [{ type: 'bar', data: pairs.map((p) => p[1]),
-        label: { show: true, position: 'right', formatter: (p) => fmt(p.value, fmtOf(v.measure)) },
-        itemStyle: { color: (p) => (st.cross && st.cross.source === v && st.cross.value !== p.name) ? '#BFDFFF' : THEME.dataColors[0] } }];
+        label: { show: true, position: 'right', color: THEME.text, formatter: (p) => fmt(p.value, fmtOf(v.measure)) },
+        barMaxWidth: 34,
+        itemStyle: { color: (p) => (st.cross && st.cross.source === v && st.cross.value !== p.name) ? 'rgba(46,74,98,0.25)' : (p.dataIndex === 0 ? THEME.lineColor : THEME.barColor) } }];
       chart.setOption(opt, true);
       chart.off('click');
       chart.on('click', (p) => setCross(v, v.category, p.name));

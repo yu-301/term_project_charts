@@ -18,13 +18,16 @@
  *    圖表會依序使用。
  * ------------------------------------------------------------ */
 const THEME = {
-  dataColors: ['#118DFF', '#12239E', '#E66C37', '#6B007B', '#E044A7', '#744EC2',
-               '#D9B300', '#D64550', '#197278', '#1AAB40'],
-  pageBackground: '#E6E6E6',   // 頁面背景（白色調暗 10%）
-  visualBackground: '#FFFFFF', // 每張卡片/圖表的底色
-  text: '#242424',
-  subText: '#616161',
-  font: '"Segoe UI", "Microsoft JhengHei", "PingFang TC", sans-serif',
+  // 設計主題：「心電圖紙」——淡粉紅格線底、深紅墨水的心跳線
+  // 多條線（例如各縣市）依序使用這組顏色
+  dataColors: ['#A8102B', '#2E4A62', '#2B7A78', '#C08A1E', '#6E4A86', '#8C5A3C'],
+  barColor: '#2E4A62',      // 組合圖、橫條圖的長條（灰藍）
+  lineColor: '#A8102B',     // 組合圖的折線（心電圖深紅）
+  text: '#2A2224',          // 主要文字
+  subText: '#7B6A6D',       // 次要文字、座標軸
+  gridLine: '#F0E0DC',      // 圖表裡的格線
+  font: '"Noto Sans TC", "Noto Sans CJK TC", "Microsoft JhengHei", "PingFang TC", sans-serif',
+  serif: '"Noto Serif TC", "Noto Serif CJK TC", "Source Han Serif TC", "PMingLiU", serif',
 };
 
 /* ------------------------------------------------------------
@@ -82,8 +85,11 @@ const MEASURES = {
  *   name 顯示在底部頁籤上的名稱
  *
  * 可用的視覺效果 type：
- *   text        文字標題        { text, fontSize }
- *   button      按鈕            { text, action: 'goto' + page: '頁面id'，或 action: 'clear'（清除篩選）}
+ *   text        一般文字        { text, fontSize, align: 'left'|'center', weight, color }
+ *   heading     大標題(宋體)    { text, fontSize, number(可省略，章節編號), weight, color }
+ *   ecg         封面心跳線      { measure, category: '年季', unit, caption }
+ *   chapter     封面章節按鈕    { number, text, desc, page }
+ *   button      按鈕            { text, variant: 'solid'|'outline', action: 'goto' + page: '頁面id'，或 action: 'clear'（清除篩選）}
  *   slicerList  縣市清單篩選器  { field: '縣市', default: [] }   ← default 空陣列 = 全選
  *   slicerRange 年份區間篩選器  { field: '年份', default: [起, 迄] }  ← null = 不限
  *   card        數字卡片        { measure, label }
@@ -100,8 +106,8 @@ const MEASURES = {
 
 // 每一頁頂端都一樣的「清除篩選」和「回首頁」按鈕，寫成共用的
 const COMMON_BUTTONS = [
-  { type: 'button', text: '一鍵清除篩選', action: 'clear', x: 190, y: 115, w: 210, h: 85, fontSize: 20, color: '#717BC5' },
-  { type: 'button', text: '回首頁', action: 'goto', page: 'cover', x: 1715, y: 115, w: 205, h: 85, fontSize: 30, color: '#C7B8E7' },
+  { type: 'button', variant: 'outline', text: '清除所有篩選', action: 'clear', x: 200, y: 128, w: 200, h: 62, fontSize: 20 },
+  { type: 'button', variant: 'solid', text: '回首頁', action: 'goto', page: 'cover', x: 1712, y: 128, w: 170, h: 62, fontSize: 22 },
 ];
 
 const PAGES = [
@@ -110,12 +116,24 @@ const PAGES = [
     id: 'cover',
     name: '封面',
     visuals: [
-      { type: 'text', text: '買房好艱難！', fontSize: 60, x: 630, y: 30, w: 485, h: 125 },
-      { type: 'text', text: '─ 北北桃竹房市心電圖', fontSize: 60, x: 470, y: 155, w: 798, h: 117 },
-      { type: 'button', text: '房市量價與政策脈動', action: 'goto', page: 'p1', fontSize: 40, x: 186, y: 368, w: 565, h: 204 },
-      { type: 'button', text: '房貸槓桿真相',       action: 'goto', page: 'p2', fontSize: 40, x: 1115, y: 368, w: 565, h: 204 },
-      { type: 'button', text: '買房壓力與脫北潮',   action: 'goto', page: 'p3', fontSize: 40, x: 185, y: 715, w: 565, h: 204 },
-      { type: 'button', text: '薪資通膨與房價',     action: 'goto', page: 'p4', fontSize: 40, x: 1115, y: 710, w: 565, h: 204 },
+      // heading：大標題（宋體），align 可以是 left / center
+      { type: 'heading', text: '買房好艱難！', fontSize: 120, x: 140, y: 70, w: 1100, h: 160 },
+      { type: 'heading', text: '北北桃竹房市心電圖', fontSize: 52, weight: 700, color: '#7B6A6D', x: 146, y: 225, w: 1100, h: 80 },
+      // ecg：用真實資料畫的「心跳線」（這裡是五縣市平均住宅總價，依年季）
+      { type: 'ecg', measure: '平均總價', category: '年季', unit: '萬元',
+        caption: '北北桃竹平均住宅總價（萬元），每一季一個點',
+        x: 140, y: 330, w: 1640, h: 330 },
+      // chapter：封面的章節按鈕（number 是章節編號，desc 是一句說明）
+      { type: 'chapter', number: 1, text: '房市量價與政策脈動', desc: '成交量、房價和歷次政策放在同一條時間軸上',
+        page: 'p1', x: 140, y: 720, w: 392, h: 230 },
+      { type: 'chapter', number: 2, text: '房貸槓桿真相', desc: '房貸利率、貸款成數和年限一路怎麼變',
+        page: 'p2', x: 556, y: 720, w: 392, h: 230 },
+      { type: 'chapter', number: 3, text: '買房壓力與脫北潮', desc: '所得追不追得上房價，人又往哪裡搬',
+        page: 'p3', x: 972, y: 720, w: 392, h: 230 },
+      { type: 'chapter', number: 4, text: '薪資通膨與房價', desc: '月薪、物價和房價，誰漲得比較快',
+        page: 'p4', x: 1388, y: 720, w: 392, h: 230 },
+      { type: 'text', text: '資料來源：政府開放資料（住宅價格、移轉筆數、房貸、家庭所得、人口遷徙、物價、薪資）', fontSize: 18,
+        align: 'left', weight: 400, color: '#7B6A6D', x: 140, y: 985, w: 1640, h: 40 },
     ],
   },
 
@@ -124,6 +142,7 @@ const PAGES = [
     id: 'p1',
     name: '房市量價與政策脈動',
     visuals: [
+      { type: 'heading', number: 1, text: '房市量價與政策脈動', fontSize: 46, x: 440, y: 122, w: 1240, h: 76 },
       { type: 'slicerList',  field: '縣市', default: [], x: 36, y: 0, w: 156, h: 228 },
       { type: 'slicerRange', field: '年份', default: [null, null], x: 193, y: 0, w: 410, h: 113 },
       { type: 'card', measure: '成交量',   label: '住宅買賣移轉筆數 的總和', x: 648, y: 0, w: 396, h: 114 },
@@ -144,6 +163,7 @@ const PAGES = [
     id: 'p2',
     name: '房貸槓桿真相',
     visuals: [
+      { type: 'heading', number: 2, text: '房貸槓桿真相', fontSize: 46, x: 440, y: 122, w: 1240, h: 76 },
       // 這頁在 Power BI 存檔時，篩選器停在「新北市、2017 年以後」，這裡照著設成預設值
       { type: 'slicerList',  field: '縣市', default: ['新北市'], x: 36, y: 0, w: 156, h: 228 },
       { type: 'slicerRange', field: '年份', default: [2017, null], x: 193, y: 0, w: 410, h: 113 },
@@ -165,6 +185,7 @@ const PAGES = [
     id: 'p3',
     name: '買房壓力與脫北潮',
     visuals: [
+      { type: 'heading', number: 3, text: '買房壓力與脫北潮', fontSize: 46, x: 440, y: 122, w: 1240, h: 76 },
       { type: 'slicerList',  field: '縣市', default: [], x: 36, y: 0, w: 156, h: 228 },
       { type: 'slicerRange', field: '年份', default: [null, null], x: 220, y: 0, w: 385, h: 112 },
       { type: 'card', measure: '房價所得比', label: '房價所得比 (倍)', x: 1044, y: 0, w: 396, h: 114 },
@@ -188,6 +209,7 @@ const PAGES = [
     id: 'p4',
     name: '薪資通膨與房價',
     visuals: [
+      { type: 'heading', number: 4, text: '薪資通膨與房價', fontSize: 46, x: 440, y: 122, w: 1240, h: 76 },
       { type: 'slicerList',  field: '縣市', default: [], x: 36, y: 0, w: 156, h: 228 },
       { type: 'slicerRange', field: '年份', default: [2017, null], x: 193, y: 0, w: 410, h: 113 },
       { type: 'card', measure: '月薪',     label: '全台平均月薪 (元)', x: 648, y: 0, w: 396, h: 114 },
