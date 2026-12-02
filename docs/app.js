@@ -193,11 +193,15 @@
       if (!r) { v._el.textContent = '不支援的類型：' + v.type; return; }
       r(v, v._el, st);
     });
-    // 交叉篩選提示列
-    if (st.cross) {
-      crossBar.style.display = 'block';
-      crossBar.textContent = `交叉篩選中：${st.cross.field} = ${st.cross.value}（再點一次同一個項目，或點圖表空白處取消）`;
-    } else crossBar.style.display = 'none';
+  }
+
+  /* 短暫提示：出現約 2.5 秒後自動淡出，不會一直擋住內容 */
+  let toastTimer;
+  function toast(msg) {
+    crossBar.textContent = msg;
+    crossBar.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => crossBar.classList.remove('show'), 2500);
   }
 
   /* 取得（或建立）這個視覺效果的 ECharts 實例 */
@@ -211,10 +215,13 @@
       const chart = echarts.init(box, null, { renderer: 'canvas' });
       rec = { v, chart };
       charts.push(rec);
-      // 點空白處 → 取消交叉篩選
+      // 點空白處 → 取消交叉篩選（泡泡圖的軌跡也一起清掉）
       chart.getZr().on('click', (e) => {
+        if (e.target) return;
         const st = getState(currentPage);
-        if (!e.target && st.cross) { st.cross = null; refresh(); }
+        const hadTrace = v._traced && v._traced.size;
+        if (hadTrace) v._traced.clear();
+        if (st.cross || hadTrace) { st.cross = null; toast('已取消交叉篩選'); refresh(); }
       });
     }
     return rec.chart;
@@ -223,8 +230,13 @@
   /* 點圖表元素 → 設定/取消交叉篩選 */
   function setCross(v, field, value) {
     const st = getState(currentPage);
-    if (st.cross && st.cross.field === field && st.cross.value === value) st.cross = null;
-    else st.cross = { field, value, source: v };
+    if (st.cross && st.cross.field === field && st.cross.value === value) {
+      st.cross = null;
+      toast('已取消交叉篩選');
+    } else {
+      st.cross = { field, value, source: v };
+      toast(`交叉篩選：${field} = ${value}（再點一次或點空白處取消）`);
+    }
     refresh();
   }
 
@@ -271,6 +283,8 @@
           // 跟 Power BI 的「清除所有交叉分析篩選器」一樣：全部恢復成「不篩選」
           const st = getState(currentPage);
           st.county = new Set(); st.year = [MIN_YEAR, MAX_YEAR]; st.cross = null;
+          currentPage.visuals.forEach((x) => { if (x._traced) x._traced.clear(); }); // 泡泡圖軌跡也清掉
+          toast('已清除所有篩選');
           refresh();
         }
       };
@@ -455,17 +469,22 @@
       const [x0, x1] = pad(Math.min(...all.map((d) => d[0])), Math.max(...all.map((d) => d[0])));
       const [y0, y1] = pad(Math.min(...all.map((d) => d[1])), Math.max(...all.map((d) => d[1])));
 
+      // 被點選、要顯示軌跡的縣市（存在這張圖上，切頁回來還在）
+      if (!v._traced) v._traced = new Set();
+      const traced = v._traced;
+      const startIndex = (v._tlIndex != null && v._tlIndex < years.length) ? v._tlIndex : years.length - 1;
+
       const base = baseOption(v);
       const option = {
         baseOption: {
           ...base,
           timeline: {
             axisType: 'category', data: years, autoPlay: false, playInterval: 900, loop: false,
-            currentIndex: years.length - 1, bottom: 0, left: 20 * s, right: 20 * s, height: 40 * s * 1.4,
+            currentIndex: startIndex, bottom: 0, left: 20 * s, right: 20 * s, height: 40 * s * 1.4,
             label: { fontSize: 11 * s * 1.4 }, symbolSize: 8 * s * 1.4,
           },
           tooltip: { trigger: 'item', confine: true, formatter: (p) =>
-            `<b>${p.data[3]}</b><br>${labelOf(v.xMeasure)}：${fmt(p.data[0], fmtOf(v.xMeasure))}<br>${labelOf(v.yMeasure)}：${fmt(p.data[1], fmtOf(v.yMeasure))}<br>${labelOf(v.size)}：${fmt(p.data[2], fmtOf(v.size))}` },
+            `<b>${p.value[3]}（${p.value[4]}）</b><br>${labelOf(v.xMeasure)}：${fmt(p.value[0], fmtOf(v.xMeasure))}<br>${labelOf(v.yMeasure)}：${fmt(p.value[1], fmtOf(v.yMeasure))}<br>${labelOf(v.size)}：${fmt(p.value[2], fmtOf(v.size))}` },
           grid: { left: 40 * s * 1.4, right: 40 * s, top: base.grid.top, bottom: 100 * s * 1.4, containLabel: true },
           xAxis: { type: 'value', name: labelOf(v.xMeasure), nameLocation: 'middle', nameGap: 24 * s * 1.4, min: x0, max: x1,
             nameTextStyle: { fontSize: 12 * s * 1.4, color: THEME.subText },
@@ -474,23 +493,54 @@
             nameTextStyle: { fontSize: 12 * s * 1.4, color: THEME.subText },
             min: y0, max: y1, axisLabel: { formatter: axisNum() }, splitLine: { lineStyle: { type: 'dashed' } } },
           graphic: [], // 年份大字放在 options 裡
-          series: groups.map((g, i) => ({
-            name: g, type: 'scatter', color: THEME.dataColors[i % THEME.dataColors.length],
-            symbolSize: (d) => 10 * s + 90 * s * Math.sqrt((d[2] || 0) / maxSize),
-            itemStyle: { opacity: 0.8, borderColor: '#fff', borderWidth: 1 },
-            label: { show: true, formatter: (p) => p.data[3], position: 'top', fontSize: 12 * s * 1.4 },
-            emphasis: { focus: 'series' },
-          })),
+          // 每個縣市有三個系列（同名，圖例點一下會一起隱藏）：
+          //   1. 軌跡連線  2. 過去年份的泡泡（淡色、保留當年大小）  3. 目前年份的泡泡
+          series: groups.flatMap((g, i) => {
+            const color = THEME.dataColors[i % THEME.dataColors.length];
+            const size = (d) => 10 * s + 90 * s * Math.sqrt((d[2] || 0) / maxSize);
+            return [
+              { name: g, type: 'line', color, z: 1, symbol: 'none', silent: true, tooltip: { show: false },
+                lineStyle: { width: 2.5 * s * 1.4, opacity: 0.9 } },
+              { name: g, type: 'scatter', color, z: 2, symbolSize: size,
+                itemStyle: { opacity: 0.3, borderColor: color, borderWidth: 1 },
+                label: { show: true, formatter: (p) => p.value[4], position: 'inside', fontSize: 10 * s * 1.4, color: '#333' } },
+              { name: g, type: 'scatter', color, z: 3, symbolSize: size,
+                itemStyle: { opacity: 0.85, borderColor: '#fff', borderWidth: 1 },
+                label: { show: true, formatter: (p) => p.value[3], position: 'top', fontSize: 12 * s * 1.4 } },
+            ];
+          }),
         },
         options: frames.map((frame, fi) => ({
           graphic: [{ type: 'text', right: 50 * s, bottom: 90 * s, z: -1,
             style: { text: String(years[fi]), fontSize: 90 * s, fontWeight: 700, fill: 'rgba(0,0,0,0.08)' } }],
-          series: groups.map((g, i) => ({ data: frame[i][0] != null && frame[i][1] != null ? [frame[i]] : [] })),
+          series: groups.flatMap((g, i) => {
+            const ok = (d) => d[0] != null && d[1] != null;
+            const cur = ok(frame[i]) ? [[...frame[i], years[fi]]] : [];
+            if (!traced.has(g)) {
+              // 有其他縣市被選取時，沒被選的調淡（跟 Power BI 一樣）
+              const dim = traced.size ? cur.map((d) => ({ value: d, itemStyle: { opacity: 0.2 }, label: { opacity: 0.4 } })) : cur;
+              return [{ data: [] }, { data: [] }, { data: dim }];
+            }
+            // 被點選的縣市：畫出從第一年到目前這一年的軌跡
+            const past = [];
+            for (let k = 0; k < fi; k++) if (ok(frames[k][i])) past.push([...frames[k][i], years[k]]);
+            const path = past.concat(cur).map((d) => [d[0], d[1]]);
+            return [{ data: path }, { data: past }, { data: cur }];
+          }),
         })),
       };
       chart.setOption(option, true);
+      // 記住目前播放到哪一年，重畫時（例如點泡泡）不會跳回最後一年
+      chart.off('timelinechanged');
+      chart.on('timelinechanged', (e) => { v._tlIndex = e.currentIndex; });
       chart.off('click');
-      chart.on('click', (p) => { if (p.componentType === 'series') setCross(v, v.series, p.seriesName); });
+      chart.on('click', (p) => {
+        if (p.componentType !== 'series') return;
+        const g = p.seriesName;
+        // 點泡泡 → 顯示/取消這個縣市的軌跡，同時交叉篩選其他圖表
+        traced.has(g) ? traced.delete(g) : traced.add(g);
+        setCross(v, v.series, g);
+      });
     },
 
     // ---- 資料表 ----

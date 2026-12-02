@@ -61,6 +61,8 @@ html, body { margin: 0; height: 100%; background: #FFFFFF; color: #242424;
 #tabs a:hover { background: #F3F2F1; }
 #tabs a.active { color: #242424; font-weight: 600; border-bottom-color: #118DFF; }
 
-/* 交叉篩選提示列 */
-#cross-bar { display: none; position: fixed; top: 8px; left: 50%; transform: translateX(-50%); z-index: 10;
-  background: #242424; color: #fff; padding: 6px 14px; border-radius: 4px; font-size: 13px; opacity: .9; }
+/* 短暫提示（出現約 2.5 秒後淡出；滑鼠可以穿過，不會擋到點擊） */
+#cross-bar { position: fixed; bottom: 52px; left: 50%; transform: translate(-50%, 10px); z-index: 10;
+  background: #242424; color: #fff; padding: 6px 14px; border-radius: 4px; font-size: 13px;
+  opacity: 0; pointer-events: none; transition: opacity .3s, transform .3s; }
+#cross-bar.show { opacity: .9; transform: translate(-50%, 0); }
