@@ -141,7 +141,10 @@ button:focus-visible { outline: 3px solid var(--slate); outline-offset: 3px; }
  * 手機版（app.js 偵測到窄螢幕時，body 會加上 .mobile）
  * 元件改成由上往下排，可以滑動
  * ============================================================ */
-body.mobile { overflow: auto; height: auto; }
+/* 手機版要讓整頁可以捲動：html 和 body 都要解除鎖定（之前只解了 body，所以滑不動） */
+html.mobile, body.mobile { overflow: auto; height: auto; overflow-x: hidden; }
+/* 手指放在圖表上也能上下滑動頁面（點一下仍然可以看數值、交叉篩選） */
+body.mobile .chart-box, body.mobile .chart-box canvas { touch-action: pan-y !important; }
 body.mobile #stage { height: auto; display: block; }
 body.mobile #canvas { display: flex; flex-wrap: wrap; align-content: flex-start; gap: 10px;
   padding: 14px 12px 70px; box-shadow: none; min-height: calc(100vh - 44px); }

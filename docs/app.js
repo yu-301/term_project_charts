@@ -150,6 +150,7 @@
   function fitCanvas() {
     if (isMobile()) {
       document.body.classList.add('mobile');
+      document.documentElement.classList.add('mobile');
       canvas.style.width = '100%';
       canvas.style.height = 'auto';
       // 字體縮放比例：390px 寬的手機約 0.7
@@ -158,6 +159,7 @@
       return;
     }
     document.body.classList.remove('mobile');
+    document.documentElement.classList.remove('mobile');
     const availW = window.innerWidth;
     const availH = window.innerHeight - tabs.offsetHeight;
     const scale = Math.min(availW / CANVAS_W, availH / CANVAS_H);
