@@ -1,0 +1,521 @@
+/* ============================================================
+ * app.js —— 報表引擎
+ * 讀 config.js 的設定 + data/data.js 的資料，把每一頁畫出來。
+ * 一般新增頁面/圖表不需要改這個檔案，改 config.js 就好。
+ * ============================================================ */
+(function () {
+  'use strict';
+
+  const DATA = window.DASHBOARD_DATA;
+  const CANVAS_W = 1920, CANVAS_H = 1080; // Power BI 畫布大小
+
+  /* ----------------------------------------------------------
+   * 一、篩選狀態
+   * 每一頁各自記住自己的篩選器（跟 Power BI 一樣，切頁再回來會保留）
+   *   county: Set（空的 = 全選）
+   *   year:   [起, 迄]
+   *   cross:  交叉篩選 { field, value, source }（點圖表上的元素產生）
+   * ---------------------------------------------------------- */
+  const YEARS = DATA.dims['年份'];
+  const MIN_YEAR = YEARS[0], MAX_YEAR = YEARS[YEARS.length - 1];
+  const pageState = {};
+
+  function defaultState(page) {
+    const st = { county: new Set(), year: [MIN_YEAR, MAX_YEAR], cross: null };
+    for (const v of page.visuals) {
+      if (v.type === 'slicerList') st.county = new Set(v.default || []);
+      if (v.type === 'slicerRange') {
+        const d = v.default || [];
+        st.year = [d[0] ?? MIN_YEAR, d[1] ?? MAX_YEAR];
+      }
+    }
+    return st;
+  }
+  function getState(page) {
+    if (!pageState[page.id]) pageState[page.id] = defaultState(page);
+    return pageState[page.id];
+  }
+
+  /* 把頁面狀態轉成篩選條件陣列。
+   * extra：額外條件（例如圖表 X 軸的某一個年季）
+   * visual：目前要畫的視覺效果（交叉篩選不套用在「被點的那張圖」自己身上） */
+  function buildFilters(st, visual, extra) {
+    const f = [];
+    if (st.county.size) f.push({ field: '縣市', type: 'in', values: st.county });
+    // 年份滑桿拉到最左最右 = 不篩選（跟 Power BI 一樣，連維度表以外的年份，例如 1998 年的所得資料也算進去）
+    if (st.year[0] > MIN_YEAR || st.year[1] < MAX_YEAR) {
+      f.push({ field: '年份', type: 'range', min: st.year[0], max: st.year[1] });
+    }
+    if (visual && visual.yearRange) {
+      f.push({ field: '年份', type: 'range', min: visual.yearRange[0], max: visual.yearRange[1] });
+    }
+    if (st.cross && st.cross.source !== visual) {
+      f.push({ field: st.cross.field, type: 'eq', value: st.cross.value });
+    }
+    return extra ? f.concat(extra) : f;
+  }
+
+  /* 一筆資料是否通過所有篩選條件。
+   * 重點：如果這張表根本沒有該欄位（例如「薪資」表沒有縣市），就不套用該條件，
+   * 這跟 Power BI「沒有關聯的表不受篩選影響」的行為一致。 */
+  function rowPass(row, filters) {
+    for (const f of filters) {
+      if (!(f.field in row)) continue;
+      const v = row[f.field];
+      if (f.type === 'in' && !f.values.has(v)) return false;
+      if (f.type === 'range' && (v < f.min || v > f.max)) return false;
+      if (f.type === 'eq' && v !== f.value) return false;
+    }
+    return true;
+  }
+
+  /* ----------------------------------------------------------
+   * 二、量值計算
+   * ---------------------------------------------------------- */
+  function measure(name, filters) {
+    const m = MEASURES[name];
+    if (!m) throw new Error('config.js 裡找不到量值：' + name);
+    if (m.calc) return m.calc((n) => measure(n, filters));
+    const rows = DATA.tables[m.table];
+    if (!rows) throw new Error('找不到資料表：' + m.table + '（檢查 build_data.py 的 TABLES）');
+    let sum = 0, cnt = 0;
+    for (const r of rows) {
+      if (!rowPass(r, filters)) continue;
+      const v = r[m.field];
+      if (v == null || v === '') continue;
+      sum += +v; cnt++;
+    }
+    if (!cnt) return null;
+    return m.agg === 'sum' ? sum : sum / cnt;
+  }
+
+  /* 數字格式化 */
+  function fmt(v, f) {
+    if (v == null || isNaN(v)) return '(空白)';
+    const digits = f === 'int' ? 0 : (typeof f === 'number' ? f : 2);
+    return v.toLocaleString('zh-TW', { minimumFractionDigits: digits, maximumFractionDigits: digits });
+  }
+  const fmtOf = (name) => (MEASURES[name] && MEASURES[name].fmt) ?? 2;
+  const labelOf = (name) => (MEASURES[name] && MEASURES[name].label) || name;
+
+  /* 取得 X 軸類別（年季 / 年份 / 縣市），只留下篩選範圍內的 */
+  function categories(field, st) {
+    if (field === '年季') {
+      return DATA.dims['年季'].filter((q) => { const y = parseInt(q, 10); return y >= st.year[0] && y <= st.year[1]; });
+    }
+    if (field === '年份') return YEARS.filter((y) => y >= st.year[0] && y <= st.year[1]);
+    if (field === '縣市') return DATA.dims['縣市'].filter((c) => !st.county.size || st.county.has(c));
+    throw new Error('不支援的類別欄位：' + field);
+  }
+
+  /* 依類別逐一計算量值；全部量值都是空白的類別會被拿掉（Power BI 也會隱藏空白類別） */
+  function seriesByCategory(field, measures, st, visual) {
+    let cats = categories(field, st);
+    const values = measures.map(() => []);
+    const keep = [];
+    cats.forEach((c) => {
+      const vals = measures.map((m) => measure(m, buildFilters(st, visual, [{ field, type: 'eq', value: c }])));
+      if (vals.some((v) => v != null)) {
+        keep.push(c);
+        vals.forEach((v, i) => values[i].push(v));
+      }
+    });
+    return { cats: keep, values };
+  }
+
+  /* ----------------------------------------------------------
+   * 三、畫面
+   * ---------------------------------------------------------- */
+  const canvas = document.getElementById('canvas');
+  const tabs = document.getElementById('tabs');
+  const crossBar = document.getElementById('cross-bar');
+  let charts = [];       // 目前頁面上的 ECharts 實例
+  let currentPage = null;
+
+  // 依視窗大小等比例縮放 1920x1080 畫布
+  function fitCanvas() {
+    const availW = window.innerWidth;
+    const availH = window.innerHeight - tabs.offsetHeight;
+    const scale = Math.min(availW / CANVAS_W, availH / CANVAS_H);
+    canvas.style.width = CANVAS_W * scale + 'px';
+    canvas.style.height = CANVAS_H * scale + 'px';
+    canvas.style.setProperty('--s', scale);
+    charts.forEach((c) => c.chart.resize());
+  }
+
+  function place(el, v) {
+    el.style.left = (v.x / CANVAS_W * 100) + '%';
+    el.style.top = (v.y / CANVAS_H * 100) + '%';
+    el.style.width = (v.w / CANVAS_W * 100) + '%';
+    el.style.height = (v.h / CANVAS_H * 100) + '%';
+  }
+
+  function px(n) { return `calc(var(--s) * ${n}px)`; }
+  function scaleNow() { return parseFloat(getComputedStyle(canvas).getPropertyValue('--s')) || 1; }
+
+  // 底部頁籤
+  function renderTabs() {
+    tabs.innerHTML = '';
+    PAGES.forEach((p) => {
+      const a = document.createElement('a');
+      a.href = '#' + p.id;
+      a.textContent = p.name;
+      if (currentPage && p.id === currentPage.id) a.className = 'active';
+      tabs.appendChild(a);
+    });
+  }
+
+  function showPage(id) {
+    const page = PAGES.find((p) => p.id === id) || PAGES[0];
+    currentPage = page;
+    charts.forEach((c) => c.chart.dispose());
+    charts = [];
+    canvas.innerHTML = '';
+    renderTabs();
+    fitCanvas();
+
+    const st = getState(page);
+    page.visuals.forEach((v) => {
+      const el = document.createElement('div');
+      el.className = 'visual v-' + v.type;
+      place(el, v);
+      canvas.appendChild(el);
+      v._el = el;
+    });
+    refresh();
+  }
+
+  /* 篩選改變時重畫目前頁面的所有視覺效果 */
+  function refresh() {
+    const page = currentPage, st = getState(page);
+    page.visuals.forEach((v) => {
+      const r = RENDERERS[v.type];
+      if (!r) { v._el.textContent = '不支援的類型：' + v.type; return; }
+      r(v, v._el, st);
+    });
+    // 交叉篩選提示列
+    if (st.cross) {
+      crossBar.style.display = 'block';
+      crossBar.textContent = `交叉篩選中：${st.cross.field} = ${st.cross.value}（再點一次同一個項目，或點圖表空白處取消）`;
+    } else crossBar.style.display = 'none';
+  }
+
+  /* 取得（或建立）這個視覺效果的 ECharts 實例 */
+  function chartOf(v, el) {
+    let rec = charts.find((c) => c.v === v);
+    if (!rec) {
+      el.innerHTML = '';
+      const box = document.createElement('div');
+      box.className = 'chart-box';
+      el.appendChild(box);
+      const chart = echarts.init(box, null, { renderer: 'canvas' });
+      rec = { v, chart };
+      charts.push(rec);
+      // 點空白處 → 取消交叉篩選
+      chart.getZr().on('click', (e) => {
+        const st = getState(currentPage);
+        if (!e.target && st.cross) { st.cross = null; refresh(); }
+      });
+    }
+    return rec.chart;
+  }
+
+  /* 點圖表元素 → 設定/取消交叉篩選 */
+  function setCross(v, field, value) {
+    const st = getState(currentPage);
+    if (st.cross && st.cross.field === field && st.cross.value === value) st.cross = null;
+    else st.cross = { field, value, source: v };
+    refresh();
+  }
+
+  // 共用的 ECharts 基本設定
+  function baseOption(v) {
+    const s = scaleNow();
+    return {
+      color: THEME.dataColors,
+      textStyle: { fontFamily: THEME.font, fontSize: 12 * s * 1.4 },
+      title: v.title ? { text: v.title, left: 8 * s, top: 6 * s, textStyle: { fontSize: 15 * s * 1.4, fontWeight: 600, color: THEME.text } } : undefined,
+      tooltip: { trigger: 'axis', confine: true },
+      legend: { top: (v.title ? 34 : 8) * s * 1.4, left: 8 * s, itemWidth: 14 * s * 1.4, itemHeight: 9 * s * 1.4, textStyle: { fontSize: 12 * s * 1.4 } },
+      grid: { left: 12 * s, right: 18 * s, bottom: 10 * s, top: (v.title ? 72 : 44) * s * 1.4, containLabel: true },
+      animationDuration: 400,
+    };
+  }
+  const axisNum = (unit, unitLabel) => (val) =>
+    unit ? (val / unit).toLocaleString('zh-TW', { maximumFractionDigits: 1 }) + unitLabel : val.toLocaleString('zh-TW');
+
+  /* ----------------------------------------------------------
+   * 四、各種視覺效果的畫法
+   * ---------------------------------------------------------- */
+  const RENDERERS = {
+    // ---- 文字 ----
+    text(v, el) {
+      el.innerHTML = '';
+      const d = document.createElement('div');
+      d.className = 'text-inner';
+      d.style.fontSize = px(v.fontSize || 24);
+      d.textContent = v.text;
+      el.appendChild(d);
+    },
+
+    // ---- 按鈕 ----
+    button(v, el) {
+      if (el.firstChild) return; // 按鈕不用每次重畫
+      const b = document.createElement('button');
+      b.textContent = v.text;
+      b.style.fontSize = px(v.fontSize || 20);
+      b.style.background = v.color || '#B3B3B3';
+      b.onclick = () => {
+        if (v.action === 'goto') location.hash = v.page;
+        if (v.action === 'clear') {
+          // 跟 Power BI 的「清除所有交叉分析篩選器」一樣：全部恢復成「不篩選」
+          const st = getState(currentPage);
+          st.county = new Set(); st.year = [MIN_YEAR, MAX_YEAR]; st.cross = null;
+          refresh();
+        }
+      };
+      el.appendChild(b);
+    },
+
+    // ---- 縣市清單篩選器（可複選；全部不勾 = 全選）----
+    slicerList(v, el, st) {
+      el.innerHTML = '';
+      const title = document.createElement('div');
+      title.className = 'slicer-title'; title.style.fontSize = px(15);
+      title.textContent = v.field;
+      el.appendChild(title);
+      const list = document.createElement('div');
+      list.className = 'slicer-list';
+      const all = DATA.dims[v.field];
+      const mk = (label, checked, onchange) => {
+        const lab = document.createElement('label');
+        lab.style.fontSize = px(14);
+        const cb = document.createElement('input');
+        cb.type = 'checkbox'; cb.checked = checked; cb.onchange = onchange;
+        lab.appendChild(cb); lab.appendChild(document.createTextNode(' ' + label));
+        list.appendChild(lab);
+      };
+      mk('全選', st.county.size === 0, () => { st.county = new Set(); refresh(); });
+      all.forEach((c) => mk(c, st.county.has(c), (e) => {
+        e.target.checked ? st.county.add(c) : st.county.delete(c);
+        if (st.county.size === all.length) st.county = new Set(); // 全部勾 = 全選
+        refresh();
+      }));
+      el.appendChild(list);
+    },
+
+    // ---- 年份區間篩選器（雙滑桿）----
+    slicerRange(v, el, st) {
+      el.innerHTML = '';
+      const title = document.createElement('div');
+      title.className = 'slicer-title'; title.style.fontSize = px(15);
+      title.textContent = v.field;
+      const nums = document.createElement('div');
+      nums.className = 'range-nums'; nums.style.fontSize = px(15);
+      nums.innerHTML = `<span>${st.year[0]}</span><span>${st.year[1]}</span>`;
+      const wrap = document.createElement('div');
+      wrap.className = 'range-wrap';
+      const mk = (idx) => {
+        const r = document.createElement('input');
+        r.type = 'range'; r.min = MIN_YEAR; r.max = MAX_YEAR; r.step = 1; r.value = st.year[idx];
+        r.oninput = () => {
+          let val = +r.value;
+          if (idx === 0) val = Math.min(val, st.year[1]); else val = Math.max(val, st.year[0]);
+          r.value = val;
+          nums.children[idx].textContent = val;
+        };
+        r.onchange = () => { st.year[idx] = +r.value; refresh(); };
+        return r;
+      };
+      wrap.appendChild(mk(0)); wrap.appendChild(mk(1));
+      // 兩個滑桿之間的色條
+      const fill = document.createElement('div');
+      fill.className = 'range-fill';
+      fill.style.left = ((st.year[0] - MIN_YEAR) / (MAX_YEAR - MIN_YEAR) * 100) + '%';
+      fill.style.right = ((MAX_YEAR - st.year[1]) / (MAX_YEAR - MIN_YEAR) * 100) + '%';
+      wrap.prepend(fill);
+      el.append(title, nums, wrap);
+    },
+
+    // ---- 數字卡片 ----
+    card(v, el, st) {
+      const val = measure(v.measure, buildFilters(st, v));
+      el.innerHTML = `<div class="card-value" style="font-size:${px(40)}">${fmt(val, fmtOf(v.measure))}</div>
+                      <div class="card-label" style="font-size:${px(16)}">${v.label || labelOf(v.measure)}</div>`;
+    },
+
+    // ---- 長條 + 折線組合圖（折線用右側座標軸）----
+    combo(v, el, st) {
+      const chart = chartOf(v, el);
+      const { cats, values } = seriesByCategory(v.category, [v.bar, v.line], st, v);
+      const opt = baseOption(v);
+      opt.tooltip.valueFormatter = undefined;
+      opt.tooltip.formatter = (ps) => ps[0].axisValue + '<br>' + ps.map((p) =>
+        `${p.marker}${p.seriesName}：<b>${fmt(p.value, fmtOf(p.seriesIndex === 0 ? v.bar : v.line))}</b>`).join('<br>');
+      opt.xAxis = { type: 'category', data: cats, axisLabel: { hideOverlap: true } };
+      opt.yAxis = [
+        { type: 'value', axisLabel: { formatter: axisNum(v.barAxisUnit, v.barAxisUnitLabel || '') }, splitLine: { lineStyle: { type: 'dashed' } } },
+        { type: 'value', axisLabel: { formatter: axisNum() }, splitLine: { show: false }, scale: true },
+      ];
+      opt.series = [
+        { name: labelOf(v.bar), type: 'bar', data: values[0],
+          itemStyle: { color: (p) => (st.cross && st.cross.source === v && st.cross.value != p.name) ? '#BFDFFF' : THEME.dataColors[0] } },
+        { name: labelOf(v.line), type: 'line', yAxisIndex: 1, data: values[1], symbolSize: 5, connectNulls: true, color: THEME.dataColors[1] },
+      ];
+      chart.setOption(opt, true);
+      chart.off('click');
+      chart.on('click', (p) => setCross(v, v.category, v.category === '年份' ? +p.name : p.name));
+    },
+
+    // ---- 折線圖 ----
+    line(v, el, st) {
+      const chart = chartOf(v, el);
+      const opt = baseOption(v);
+      let cats, series;
+      if (v.series) {
+        // 每個縣市一條線
+        cats = categories(v.category, st);
+        const groups = categories(v.series, st).filter((g) => !(st.cross && st.cross.source !== v && st.cross.field === v.series && st.cross.value !== g));
+        series = groups.map((g) => ({
+          name: g, type: 'line', symbolSize: 4, connectNulls: true,
+          data: cats.map((c) => measure(v.measure, buildFilters(st, v, [
+            { field: v.category, type: 'eq', value: c }, { field: v.series, type: 'eq', value: g }]))),
+        }));
+        // 拿掉全部空白的類別
+        const keepIdx = cats.map((_, i) => series.some((s) => s.data[i] != null));
+        cats = cats.filter((_, i) => keepIdx[i]);
+        series.forEach((s) => { s.data = s.data.filter((_, i) => keepIdx[i]); });
+        opt.yAxis = { type: 'value', scale: true, axisLabel: { formatter: axisNum() } };
+        opt.tooltip.formatter = (ps) => ps[0].axisValue + '<br>' + ps.map((p) => `${p.marker}${p.seriesName}：<b>${fmt(p.value, fmtOf(v.measure))}</b>`).join('<br>');
+      } else {
+        // 多個量值，第 2 條起用右側座標軸
+        const r = seriesByCategory(v.category, v.lines, st, v);
+        cats = r.cats;
+        series = v.lines.map((m, i) => ({ name: labelOf(m), type: 'line', symbolSize: 4, connectNulls: true, yAxisIndex: i === 0 ? 0 : 1, data: r.values[i] }));
+        opt.yAxis = [
+          { type: 'value', scale: true, axisLabel: { formatter: axisNum() } },
+          { type: 'value', scale: true, axisLabel: { formatter: axisNum() }, splitLine: { show: false } },
+        ];
+        opt.tooltip.formatter = (ps) => ps[0].axisValue + '<br>' + ps.map((p) => `${p.marker}${p.seriesName}：<b>${fmt(p.value, fmtOf(v.lines[p.seriesIndex]))}</b>`).join('<br>');
+      }
+      opt.xAxis = { type: 'category', data: cats, boundaryGap: false, axisLabel: { hideOverlap: true } };
+      opt.series = series;
+      chart.setOption(opt, true);
+      chart.off('click');
+      chart.on('click', (p) => {
+        if (v.series) setCross(v, v.series, p.seriesName);
+        else setCross(v, v.category, p.name);
+      });
+    },
+
+    // ---- 橫條圖（依量值排序）----
+    bar(v, el, st) {
+      const chart = chartOf(v, el);
+      const r = seriesByCategory(v.category, [v.measure], st, v);
+      let pairs = r.cats.map((c, i) => [c, r.values[0][i]]);
+      if (v.sort) pairs.sort((a, b) => (v.sort === 'desc' ? 1 : -1) * ((b[1] ?? -Infinity) - (a[1] ?? -Infinity)));
+      const opt = baseOption(v);
+      opt.legend = undefined;
+      opt.grid.top = (v.title ? 44 : 10) * scaleNow() * 1.4;
+      opt.tooltip = { trigger: 'axis', axisPointer: { type: 'shadow' }, confine: true,
+        formatter: (ps) => `${ps[0].name}<br>${labelOf(v.measure)}：<b>${fmt(ps[0].value, fmtOf(v.measure))}</b>` };
+      opt.yAxis = { type: 'category', data: pairs.map((p) => p[0]), inverse: true };
+      opt.xAxis = { type: 'value', axisLabel: { formatter: axisNum() } };
+      opt.series = [{ type: 'bar', data: pairs.map((p) => p[1]),
+        label: { show: true, position: 'right', formatter: (p) => fmt(p.value, fmtOf(v.measure)) },
+        itemStyle: { color: (p) => (st.cross && st.cross.source === v && st.cross.value !== p.name) ? '#BFDFFF' : THEME.dataColors[0] } }];
+      chart.setOption(opt, true);
+      chart.off('click');
+      chart.on('click', (p) => setCross(v, v.category, p.name));
+    },
+
+    // ---- 泡泡圖 + 播放軸 ----
+    scatter(v, el, st) {
+      const chart = chartOf(v, el);
+      const s = scaleNow();
+      const lo = Math.max(st.year[0], v.yearRange ? v.yearRange[0] : MIN_YEAR);
+      const hi = Math.min(st.year[1], v.yearRange ? v.yearRange[1] : MAX_YEAR);
+      const years = YEARS.filter((y) => y >= lo && y <= hi);
+      const groups = categories(v.series, st).filter((g) => !(st.cross && st.cross.source !== v && st.cross.field === v.series && st.cross.value !== g));
+
+      // 先把每一年、每個縣市的 x / y / 大小都算好
+      const frames = years.map((y) => groups.map((g) => {
+        const f = buildFilters(st, v, [{ field: '年份', type: 'eq', value: y }, { field: v.series, type: 'eq', value: g }]);
+        return [measure(v.xMeasure, f), measure(v.yMeasure, f), measure(v.size, f), g];
+      }));
+      // 所有年份共用同一個座標範圍，播放時泡泡的移動才有意義
+      const all = frames.flat().filter((d) => d[0] != null && d[1] != null);
+      const maxSize = Math.max(1, ...all.map((d) => d[2] || 0));
+      // 上下留一點空間，並取整到好讀的刻度（避免出現 2,560.539 這種軸端數字）
+      const pad = (a, b) => {
+        const d = (b - a) * 0.08 || 1;
+        const step = Math.pow(10, Math.floor(Math.log10(b - a || 1))) / 2;
+        return [Math.floor((a - d) / step) * step, Math.ceil((b + d) / step) * step];
+      };
+      const [x0, x1] = pad(Math.min(...all.map((d) => d[0])), Math.max(...all.map((d) => d[0])));
+      const [y0, y1] = pad(Math.min(...all.map((d) => d[1])), Math.max(...all.map((d) => d[1])));
+
+      const base = baseOption(v);
+      const option = {
+        baseOption: {
+          ...base,
+          timeline: {
+            axisType: 'category', data: years, autoPlay: false, playInterval: 900, loop: false,
+            currentIndex: years.length - 1, bottom: 0, left: 20 * s, right: 20 * s, height: 40 * s * 1.4,
+            label: { fontSize: 11 * s * 1.4 }, symbolSize: 8 * s * 1.4,
+          },
+          tooltip: { trigger: 'item', confine: true, formatter: (p) =>
+            `<b>${p.data[3]}</b><br>${labelOf(v.xMeasure)}：${fmt(p.data[0], fmtOf(v.xMeasure))}<br>${labelOf(v.yMeasure)}：${fmt(p.data[1], fmtOf(v.yMeasure))}<br>${labelOf(v.size)}：${fmt(p.data[2], fmtOf(v.size))}` },
+          grid: { left: 40 * s * 1.4, right: 40 * s, top: base.grid.top, bottom: 100 * s * 1.4, containLabel: true },
+          xAxis: { type: 'value', name: labelOf(v.xMeasure), nameLocation: 'middle', nameGap: 24 * s * 1.4, min: x0, max: x1,
+            nameTextStyle: { fontSize: 12 * s * 1.4, color: THEME.subText },
+            axisLabel: { formatter: axisNum(v.xAxisUnit, v.xAxisUnitLabel || '') }, splitLine: { lineStyle: { type: 'dashed' } } },
+          yAxis: { type: 'value', name: labelOf(v.yMeasure), nameLocation: 'middle', nameRotate: 90, nameGap: 50 * s * 1.4,
+            nameTextStyle: { fontSize: 12 * s * 1.4, color: THEME.subText },
+            min: y0, max: y1, axisLabel: { formatter: axisNum() }, splitLine: { lineStyle: { type: 'dashed' } } },
+          graphic: [], // 年份大字放在 options 裡
+          series: groups.map((g, i) => ({
+            name: g, type: 'scatter', color: THEME.dataColors[i % THEME.dataColors.length],
+            symbolSize: (d) => 10 * s + 90 * s * Math.sqrt((d[2] || 0) / maxSize),
+            itemStyle: { opacity: 0.8, borderColor: '#fff', borderWidth: 1 },
+            label: { show: true, formatter: (p) => p.data[3], position: 'top', fontSize: 12 * s * 1.4 },
+            emphasis: { focus: 'series' },
+          })),
+        },
+        options: frames.map((frame, fi) => ({
+          graphic: [{ type: 'text', right: 50 * s, bottom: 90 * s, z: -1,
+            style: { text: String(years[fi]), fontSize: 90 * s, fontWeight: 700, fill: 'rgba(0,0,0,0.08)' } }],
+          series: groups.map((g, i) => ({ data: frame[i][0] != null && frame[i][1] != null ? [frame[i]] : [] })),
+        })),
+      };
+      chart.setOption(option, true);
+      chart.off('click');
+      chart.on('click', (p) => { if (p.componentType === 'series') setCross(v, v.series, p.seriesName); });
+    },
+
+    // ---- 資料表 ----
+    table(v, el, st) {
+      let rows = DATA.tables[v.table].filter((r) => rowPass(r, buildFilters(st, v)));
+      if (v.sort) {
+        const k = v.sort.col, dir = v.sort.dir === 'desc' ? -1 : 1;
+        rows = rows.slice().sort((a, b) => (a[k] > b[k] ? 1 : a[k] < b[k] ? -1 : 0) * dir);
+      }
+      const head = v.columns.map((c) => `<th>${c}</th>`).join('');
+      const body = rows.map((r) => '<tr>' + v.columns.map((c) => `<td>${r[c] ?? ''}</td>`).join('') + '</tr>').join('');
+      el.innerHTML = `${v.title ? `<div class="table-title" style="font-size:${px(15)}">${v.title}</div>` : ''}
+        <div class="table-scroll" style="font-size:${px(13)}"><table><thead><tr>${head}</tr></thead><tbody>${body || `<tr><td colspan="${v.columns.length}">（無資料）</td></tr>`}</tbody></table></div>`;
+    },
+  };
+
+  /* ----------------------------------------------------------
+   * 五、啟動：依網址 #頁面id 顯示頁面
+   * ---------------------------------------------------------- */
+  window.addEventListener('hashchange', () => showPage(location.hash.slice(1)));
+  let resizeTimer;
+  window.addEventListener('resize', () => {
+    clearTimeout(resizeTimer);
+    // 視窗大小改變時重畫，讓字體跟著縮放
+    resizeTimer = setTimeout(() => { fitCanvas(); if (currentPage) { charts.forEach((c) => c.chart.dispose()); charts = []; currentPage.visuals.forEach((v) => { v._el.innerHTML = ''; }); refresh(); } }, 150);
+  });
+  showPage(location.hash.slice(1));
+})();
