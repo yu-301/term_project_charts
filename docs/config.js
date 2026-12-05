@@ -34,47 +34,74 @@ const THEME = {
  * 2. MEASURES：量值
  *
  * 寫法一：直接對某張表的某個欄位做彙總
- *   { table: '表格名稱', field: '欄位名稱', agg: 'sum' 或 'avg' }
+ *   { table: '表格名稱', field: '欄位名稱', agg: 'sum' | 'avg' | 'wavg' }
+ *     sum  = 加總（件數、人數用這個，多個縣市直接相加就是正確答案）
+ *     avg  = 簡單平均（每一筆一樣重要）
+ *     wavg = 加權平均，要再給 weight：{ table, field, keys }
+ *     wsum = 只算權重的總和（配合 wavg 使用）
+ *            例如用「同縣市、同一季的成交量」當權重，成交越多的縣市影響越大
  *   表格名稱對應 scripts/build_data.py 裡 TABLES 的左邊。
  *
  * 寫法二：用其他量值計算（相當於 DAX 量值）
  *   { calc: (m) => div(m('量值A'), m('量值B')) }
  *   m('名稱') 會取得「目前篩選條件下」另一個量值的值。
- *   請用下面的 div / sub / mul，遇到沒有資料時會回傳空值，
- *   不會算出錯誤的 0。
+ *   請用下面的 div / sub / mul，遇到沒有資料時會回傳空值，不會算出錯誤的 0。
+ *
+ *   calc 的第二個參數 g 可以「先分組、各組算完再加權平均」：
+ *   g.weightedMean(表, [分組欄位], (mm) => 每組的值, (mm) => 每組的權重)
  *
  * fmt：數字格式。'int' = 整數加千分位；數字 n = 小數 n 位
- * label：滑鼠移上去時顯示的名稱
+ * label：圖例和滑鼠提示顯示的名稱（數字卡片的說明文字在 PAGES 裡另外寫）
+ *
+ * ── 為什麼要加權？──
+ * 資料裡每個縣市每一季只有一個「平均值」。選兩個以上縣市時，
+ * 如果直接把平均值再平均，等於把成交 2,656 筆的台北和成交 542 筆的新竹縣當成一樣重要，
+ * 合併出來的數字會偏掉。依成交量加權，才接近「這些縣市所有交易合起來」的平均。
  * ------------------------------------------------------------ */
 const div = (a, b) => (a == null || b == null || b === 0) ? null : a / b;
 const sub = (a, b) => (a == null || b == null) ? null : a - b;
 const mul = (a, k) => (a == null) ? null : a * k;
 
+// 權重：同一個縣市、同一季的住宅買賣移轉筆數（成交量）
+const BY_VOLUME = { table: '移轉筆數', field: '住宅買賣移轉筆數', keys: ['縣市', '年季'] };
+
 const MEASURES = {
   // ---- 交易量、房價 ----
-  成交量:     { table: '移轉筆數', field: '住宅買賣移轉筆數', agg: 'sum', fmt: 'int', label: '住宅買賣移轉筆數 的總和' },
-  平均總價:   { table: '平均總價', field: '買賣契約價格平均總價', agg: 'avg', fmt: 2, label: '買賣契約價格平均總價(萬元)' },
-  平均單價:   { table: '平均單價', field: '買賣契約價格平均單價', agg: 'avg', fmt: 2, label: '買賣契約價格平均單價(萬元/坪)' },
+  成交量:     { table: '移轉筆數', field: '住宅買賣移轉筆數', agg: 'sum', fmt: 'int', label: '住宅買賣移轉筆數（總和）' },
+  // 「有房價資料的那幾季」的成交量（當權重用）。成交量資料比房價多了 2009Q1~Q3 和 2026Q2，
+  // 如果直接用全部成交量當權重，2009 年只有一季房價卻會被算成四季的份量。
+  房價成交量: { table: '平均總價', field: '買賣契約價格平均總價', agg: 'wsum', weight: BY_VOLUME, fmt: 'int', label: '有房價資料的成交量' },
+  // 房價：依成交量加權（資料裡有成交量，所以算得出正確的合併平均）
+  平均總價:   { table: '平均總價', field: '買賣契約價格平均總價', agg: 'wavg', weight: BY_VOLUME, fmt: 2, label: '平均總價（萬元）' },
+  平均單價:   { table: '平均單價', field: '買賣契約價格平均單價', agg: 'wavg', weight: BY_VOLUME, fmt: 2, label: '平均單價（萬元/坪）' },
 
   // ---- 房貸 ----
-  房貸利率:   { table: '房貸利率', field: '本季新增購置住宅貸款平均利率(%)', agg: 'avg', fmt: 2, label: '平均房貸利率 (%)' },
-  貸款成數:   { table: '貸款成數', field: '本季新增購置住宅貸款平均貸款成數', agg: 'avg', fmt: 2, label: '平均貸款成數 (%)' },
-  貸款期數:   { table: '貸款期數', field: '本季新增購置住宅貸款平均貸款期數', agg: 'avg', fmt: 2, label: '平均貸款期數 (月)' },
+  // 理想上要用「貸款件數」加權，但資料裡沒有，改用成交量當近似權重
+  房貸利率:   { table: '房貸利率', field: '本季新增購置住宅貸款平均利率(%)', agg: 'wavg', weight: BY_VOLUME, fmt: 2, label: '平均房貸利率（%）' },
+  貸款成數:   { table: '貸款成數', field: '本季新增購置住宅貸款平均貸款成數', agg: 'wavg', weight: BY_VOLUME, fmt: 2, label: '平均貸款成數（%）' },
+  貸款期數:   { table: '貸款期數', field: '本季新增購置住宅貸款平均貸款期數', agg: 'wavg', weight: BY_VOLUME, fmt: 2, label: '平均貸款期數（月）' },
 
   // ---- 人口、所得、物價 ----
   遷入人數:   { table: '遷入人數', field: '遷入人數', agg: 'sum', fmt: 'int', label: '遷入人數' },
   遷出人數:   { table: '遷出人數', field: '遷出人數', agg: 'sum', fmt: 'int', label: '遷出人數' },
-  社會增加率: { table: '社會增加率', field: '人口增價率 ‰', agg: 'avg', fmt: 2, label: '人口社會增加率 ‰ 的平均' },
-  可支配所得: { table: '可支配所得', field: '每戶可支配所得_元', agg: 'avg', fmt: 'int', label: '每戶可支配所得(元)' },
-  月薪:       { table: '薪資', field: '薪資總計', agg: 'avg', fmt: 'int', label: '全台平均月薪 (元)' },
-  CPI:        { table: 'CPI', field: '總指數', agg: 'avg', fmt: 2, label: '消費者物價指數 (CPI)' },
+  // 正確合併需要各縣市人口數，資料裡沒有，所以是簡單平均（標示「未加權」）
+  社會增加率: { table: '社會增加率', field: '人口增價率 ‰', agg: 'avg', fmt: 2, label: '人口社會增加率（‰）' },
+  // 所得只在「單一縣市」的情況下使用（泡泡圖、房價所得比都是先分縣市算）
+  可支配所得: { table: '可支配所得', field: '每戶可支配所得_元', agg: 'avg', fmt: 'int', label: '每戶可支配所得（元）' },
+  月薪:       { table: '薪資', field: '薪資總計', agg: 'avg', fmt: 'int', label: '全台平均月薪（元）' },
+  CPI:        { table: 'CPI', field: '總指數', agg: 'avg', fmt: 2, label: '消費者物價指數（CPI）' },
 
-  // ---- 自訂量值（原本的 DAX 量值）----
-  // ⚠ 以下三個公式是從 .pbix 推測的（DAX 原文在壓縮的資料模型裡讀不到），
-  //   如果跟你在 Power BI 寫的不一樣，改這裡就好。
-  淨遷徙人數:   { calc: (m) => sub(m('遷入人數'), m('遷出人數')), fmt: 'int', label: '淨遷徙人數 (人)' },
-  房價所得比:   { calc: (m) => div(mul(m('平均總價'), 10000), m('可支配所得')), fmt: 2, label: '房價所得比 (倍)' },
-  推估購屋坪數: { calc: (m) => div(m('平均總價'), m('平均單價')), fmt: 2, label: '推估購屋坪數' },
+  // ---- 自訂量值 ----
+  淨遷徙人數:   { calc: (m) => sub(m('遷入人數'), m('遷出人數')), fmt: 'int', label: '淨遷徙人數（人）' },
+  // 房價所得比：每個縣市、每一年各自算「平均總價 ÷ 每戶可支配所得」，
+  // 再依當年成交量加權平均。這樣房價和所得一定是同一個縣市、同一年，不會錯配。
+  房價所得比: {
+    calc: (m, g) => g.weightedMean('可支配所得', ['縣市', '年份'],
+      (mm) => div(mul(mm('平均總價'), 10000), mm('可支配所得')),
+      (mm) => mm('房價成交量')),
+    fmt: 2, label: '房價所得比（倍）' },
+  // 推估購屋坪數 = 平均總價 ÷ 平均單價（兩者都依成交量加權）
+  推估購屋坪數: { calc: (m) => div(m('平均總價'), m('平均單價')), fmt: 2, label: '推估購屋坪數（坪）' },
 };
 
 /* ------------------------------------------------------------
@@ -121,7 +148,7 @@ const PAGES = [
       { type: 'heading', text: '北北桃竹房市心電圖', fontSize: 52, weight: 700, color: '#7B6A6D', x: 146, y: 225, w: 1100, h: 80 },
       // ecg：用真實資料畫的「心跳線」（這裡是五縣市平均住宅總價，依年季）
       { type: 'ecg', measure: '平均總價', category: '年季', unit: '萬元',
-        caption: '北北桃竹平均住宅總價（萬元），每一季一個點',
+        caption: '北北桃竹平均住宅總價（萬元，依各縣市成交量加權），每一季一個點',
         x: 140, y: 330, w: 1640, h: 330 },
       // chapter：封面的章節按鈕（number 是章節編號，desc 是一句說明）
       { type: 'chapter', number: 1, text: '房市量價與政策脈動', desc: '成交量、房價和歷次政策放在同一條時間軸上',
@@ -133,7 +160,9 @@ const PAGES = [
       { type: 'chapter', number: 4, text: '薪資通膨與房價', desc: '月薪、物價和房價，誰漲得比較快',
         page: 'p4', x: 1388, y: 720, w: 392, h: 230 },
       { type: 'text', text: '資料來源：政府開放資料（住宅價格、移轉筆數、房貸、家庭所得、人口遷徙、物價、薪資）', fontSize: 18,
-        align: 'left', weight: 400, color: '#7B6A6D', x: 140, y: 985, w: 1640, h: 40 },
+        align: 'left', weight: 400, color: '#7B6A6D', x: 140, y: 968, w: 1640, h: 36 },
+      { type: 'text', text: '計算方式：選多個縣市時，房價與房貸指標依各縣市成交量加權平均；人口社會增加率因缺人口數，為各縣市簡單平均。', fontSize: 18,
+        align: 'left', weight: 400, color: '#7B6A6D', x: 140, y: 1004, w: 1640, h: 36 },
     ],
   },
 
@@ -145,9 +174,9 @@ const PAGES = [
       { type: 'heading', number: 1, text: '房市量價與政策脈動', fontSize: 46, x: 440, y: 122, w: 1240, h: 76 },
       { type: 'slicerList',  field: '縣市', default: [], x: 36, y: 0, w: 156, h: 228 },
       { type: 'slicerRange', field: '年份', default: [null, null], x: 193, y: 0, w: 410, h: 113 },
-      { type: 'card', measure: '成交量',   label: '住宅買賣移轉筆數 的總和', x: 648, y: 0, w: 396, h: 114 },
-      { type: 'card', measure: '平均總價', label: '買賣契約價格平均總價(萬元) 的平均', x: 1044, y: 0, w: 396, h: 114 },
-      { type: 'card', measure: '平均單價', label: '買賣契約價格平均單價(萬元) 的平均', x: 1440, y: 0, w: 396, h: 114 },
+      { type: 'card', measure: '成交量',   label: '住宅買賣移轉筆數（總和）', x: 648, y: 0, w: 396, h: 114 },
+      { type: 'card', measure: '平均總價', label: '平均總價（萬元，依成交量加權）', x: 1044, y: 0, w: 396, h: 114 },
+      { type: 'card', measure: '平均單價', label: '平均單價（萬元/坪，依成交量加權）', x: 1440, y: 0, w: 396, h: 114 },
       ...COMMON_BUTTONS,
       { type: 'combo', title: '住宅買賣移轉筆數 與 買賣契約價格平均總價 (依 年季)',
         category: '年季', bar: '成交量', line: '平均總價', x: 38, y: 228, w: 1402, h: 796 },
@@ -167,9 +196,9 @@ const PAGES = [
       // 這頁在 Power BI 存檔時，篩選器停在「新北市、2017 年以後」，這裡照著設成預設值
       { type: 'slicerList',  field: '縣市', default: ['新北市'], x: 36, y: 0, w: 156, h: 228 },
       { type: 'slicerRange', field: '年份', default: [2017, null], x: 193, y: 0, w: 410, h: 113 },
-      { type: 'card', measure: '房貸利率', label: '平均房貸利率 (%)', x: 648, y: 0, w: 396, h: 114 },
-      { type: 'card', measure: '貸款成數', label: '平均貸款成數 (%)', x: 1044, y: 0, w: 396, h: 114 },
-      { type: 'card', measure: '貸款期數', label: '平均貸款期數 (月)', x: 1440, y: 0, w: 396, h: 114 },
+      { type: 'card', measure: '房貸利率', label: '平均房貸利率（%，依成交量加權）', x: 648, y: 0, w: 396, h: 114 },
+      { type: 'card', measure: '貸款成數', label: '平均貸款成數（%，依成交量加權）', x: 1044, y: 0, w: 396, h: 114 },
+      { type: 'card', measure: '貸款期數', label: '平均貸款期數（月，依成交量加權）', x: 1440, y: 0, w: 396, h: 114 },
       ...COMMON_BUTTONS,
       { type: 'combo', title: '住宅買賣移轉筆數 與 平均房貸利率(%) (依 年季)',
         category: '年季', bar: '成交量', line: '房貸利率', x: 38, y: 228, w: 1402, h: 796 },
@@ -188,8 +217,8 @@ const PAGES = [
       { type: 'heading', number: 3, text: '買房壓力與脫北潮', fontSize: 46, x: 440, y: 122, w: 1240, h: 76 },
       { type: 'slicerList',  field: '縣市', default: [], x: 36, y: 0, w: 156, h: 228 },
       { type: 'slicerRange', field: '年份', default: [null, null], x: 220, y: 0, w: 385, h: 112 },
-      { type: 'card', measure: '房價所得比', label: '房價所得比 (倍)', x: 1044, y: 0, w: 396, h: 114 },
-      { type: 'card', measure: '淨遷徙人數', label: '淨遷徙人數 (人)', x: 1440, y: 0, w: 396, h: 114 },
+      { type: 'card', measure: '房價所得比', label: '房價所得比（倍，依成交量加權）', x: 1044, y: 0, w: 396, h: 114 },
+      { type: 'card', measure: '淨遷徙人數', label: '淨遷徙人數（人）', x: 1440, y: 0, w: 396, h: 114 },
       ...COMMON_BUTTONS,
       { type: 'scatter', title: '各縣市家庭所得與房價動態演變 (泡泡大小 = 成交量)',
         play: '年份', series: '縣市', xMeasure: '可支配所得', yMeasure: '平均總價', size: '成交量',
@@ -198,7 +227,7 @@ const PAGES = [
         x: 38, y: 252, w: 1205, h: 780 },
       { type: 'bar', title: '各縣市房價所得比排行 (不吃不喝幾年買房)',
         category: '縣市', measure: '房價所得比', sort: 'desc', x: 1282, y: 252, w: 562, h: 390 },
-      { type: 'combo', title: '淨遷徙人數 與 人口社會增加率 (‰)',
+      { type: 'combo', title: '淨遷徙人數 與 人口社會增加率（‰，未加權）',
         category: '年份', bar: '淨遷徙人數', line: '社會增加率', barAxisUnit: 1000, barAxisUnitLabel: '千',
         x: 1282, y: 642, w: 562, h: 390 },
     ],
@@ -212,9 +241,9 @@ const PAGES = [
       { type: 'heading', number: 4, text: '薪資通膨與房價', fontSize: 46, x: 440, y: 122, w: 1240, h: 76 },
       { type: 'slicerList',  field: '縣市', default: [], x: 36, y: 0, w: 156, h: 228 },
       { type: 'slicerRange', field: '年份', default: [2017, null], x: 193, y: 0, w: 410, h: 113 },
-      { type: 'card', measure: '月薪',     label: '全台平均月薪 (元)', x: 648, y: 0, w: 396, h: 114 },
-      { type: 'card', measure: 'CPI',      label: '消費者物價指數 (CPI)', x: 1044, y: 0, w: 396, h: 114 },
-      { type: 'card', measure: '平均單價', label: '買賣契約價格平均單價', x: 1440, y: 0, w: 396, h: 114 },
+      { type: 'card', measure: '月薪',     label: '全台平均月薪（元）', x: 648, y: 0, w: 396, h: 114 },
+      { type: 'card', measure: 'CPI',      label: '消費者物價指數（CPI）', x: 1044, y: 0, w: 396, h: 114 },
+      { type: 'card', measure: '平均單價', label: '平均單價（萬元/坪，依成交量加權）', x: 1440, y: 0, w: 396, h: 114 },
       ...COMMON_BUTTONS,
       { type: 'combo', title: '全台平均月薪 與 房價平均單價比較',
         category: '年季', bar: '月薪', line: '平均單價', x: 35, y: 255, w: 882, h: 770 },

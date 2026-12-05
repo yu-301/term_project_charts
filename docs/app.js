@@ -72,21 +72,67 @@
   /* ----------------------------------------------------------
    * 二、量值計算
    * ---------------------------------------------------------- */
+  /* 權重查詢表：例如「移轉筆數」表做成 { '台北市|2026Q1': 2656, ... }，
+   * 加權平均時用「同一個縣市、同一季」的成交量當權重 */
+  const weightIndex = {};
+  function weightOf(row, w) {
+    const key = w.table + '|' + w.field + '|' + w.keys.join(',');
+    if (!weightIndex[key]) {
+      const idx = new Map();
+      for (const r of DATA.tables[w.table]) idx.set(w.keys.map((k) => r[k]).join('|'), r[w.field]);
+      weightIndex[key] = idx;
+    }
+    return weightIndex[key].get(w.keys.map((k) => row[k]).join('|'));
+  }
+
+  /* 分組工具（給 config.js 的 calc 用）：
+   * weightedMean(表, [分組欄位], 值的算法, 權重的算法)
+   * 先把資料依分組欄位（例如 縣市+年份）分成一組一組，每組各自算一個值，
+   * 再把各組的值依權重加權平均。 */
+  function makeGroupTools(filters) {
+    return {
+      weightedMean(table, fields, valueFn, weightFn) {
+        const seen = new Set();
+        let sum = 0, ws = 0;
+        for (const r of DATA.tables[table]) {
+          if (!rowPass(r, filters)) continue;
+          const key = fields.map((f) => r[f]).join('|');
+          if (seen.has(key)) continue;
+          seen.add(key);
+          const sub = filters.concat(fields.map((f) => ({ field: f, type: 'eq', value: r[f] })));
+          const mm = (n) => measure(n, sub);
+          const v = valueFn(mm), w = weightFn(mm);
+          if (v == null || w == null || !(w > 0)) continue;
+          sum += v * w; ws += w;
+        }
+        return ws ? sum / ws : null;
+      },
+    };
+  }
+
   function measure(name, filters) {
     const m = MEASURES[name];
     if (!m) throw new Error('config.js 裡找不到量值：' + name);
-    if (m.calc) return m.calc((n) => measure(n, filters));
+    if (m.calc) return m.calc((n) => measure(n, filters), makeGroupTools(filters));
     const rows = DATA.tables[m.table];
     if (!rows) throw new Error('找不到資料表：' + m.table + '（檢查 build_data.py 的 TABLES）');
-    let sum = 0, cnt = 0;
+    let sum = 0, cnt = 0, wsum = 0;
     for (const r of rows) {
       if (!rowPass(r, filters)) continue;
       const v = r[m.field];
       if (v == null || v === '') continue;
-      sum += +v; cnt++;
+      if (m.agg === 'wavg' || m.agg === 'wsum') {
+        // 加權平均：找不到權重（例如那一季沒有成交量資料）的列就不算進來
+        const w = weightOf(r, m.weight);
+        if (w == null || !(w > 0)) continue;
+        sum += +v * w; wsum += w; cnt++;
+      } else { sum += +v; cnt++; }
     }
     if (!cnt) return null;
-    return m.agg === 'sum' ? sum : sum / cnt;
+    if (m.agg === 'sum') return sum;
+    if (m.agg === 'wavg') return sum / wsum;
+    if (m.agg === 'wsum') return wsum; // 只回傳權重總和（例如「有房價資料的那幾季」的成交量）
+    return sum / cnt;
   }
 
   /* 數字格式化 */
@@ -561,6 +607,7 @@
       const opt = baseOption(v);
       opt.legend = undefined;
       opt.grid.top -= 28 * scaleNow() * 1.4; // 橫條圖沒有圖例，圖表區往上移（保留標題換行的空間）
+      opt.grid.right = 56 * scaleNow() * 1.4; // 右邊留空間給長條末端的數字
       opt.tooltip = { trigger: 'axis', axisPointer: { type: 'shadow' }, confine: true,
         formatter: (ps) => `${ps[0].name}<br>${labelOf(v.measure)}：<b>${fmt(ps[0].value, fmtOf(v.measure))}</b>` };
       opt.yAxis = { type: 'category', data: pairs.map((p) => p[0]), inverse: true };
